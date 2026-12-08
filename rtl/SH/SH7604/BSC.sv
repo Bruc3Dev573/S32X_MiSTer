@@ -232,11 +232,16 @@ module SH7604_BSC
 	bit          SLV_BUS_RLS;
 	// The slave gives the bus back to a waiting master after its current access, outside a burst on the bus,
 	// once it has run at least one CPU bus cycle (not a refresh) since it got the bus. Measured on a real
-	// 32X: master/slave contention test programs and game speed (Kolibri).
+	// 32X: master/slave contention test programs and game speed (Kolibri). Never inside a locked sequence
+	// (TAS read-modify-write, DMA pair or burst) that the bus still runs: the lock inputs while it lasts, and
+	// after its last access the latched lock with its data still active (CBUS/DBUS_ACTIVE stay set under
+	// CBUS/DBUS_LOCK_INT until the sequence's next access). Releasing there left DBUS_ACTIVE set for good:
+	// every later CPU access looked busy and was repeated.
 	bit          SLV_GOT;
 	wire [ 1: 0] YLD_SZ = GetAreaSZ(A[26:25],BCR1,BCR2,A0_SZ,DRAM_SZ);
 	wire         IN_BURST = BURST_EN && !(YLD_SZ == 2'b10 ? BURST_CNT == 4'hE : YLD_SZ == 2'b11 ? BURST_CNT == 4'hC : BURST_CNT == 4'hF);
-	wire         SLV_YIELD = !MASTER && MST_WANT_I && SLV_GOT && !IN_BURST;
+	wire         SLV_YIELD = !MASTER && MST_WANT_I && SLV_GOT && !IN_BURST &&
+	                         !CBUS_LOCK && !DBUS_LOCK && !(CBUS_ACTIVE && CBUS_LOCK_INT) && !(DBUS_ACTIVE && DBUS_LOCK_INT);
 	always @(posedge CLK or negedge RST_N) begin
 		if (!RST_N) SLV_GOT <= 0;
 		else if (SS_SHIFT) SLV_GOT <= SS_GOT_I;
