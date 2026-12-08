@@ -200,6 +200,10 @@ module S32X_IF
 	// The MD strobes come from the bus arbiter in this clock domain: a 32X ROM read starts on
 	// the clock after the CAS0 edge, so that its DTACK reaches the 68000 without a wait state.
 	wire CAS0_F1 = CAS0_N_SYNC[0] & ~CAS0_N;
+	// Same for the write strobes: a 68000 write to the 32X system registers is taken on the first
+	// clock LWR_N/UWR_N is low.
+	wire LWR_F1 = LWR_N_SYNC[0] & ~LWR_N;
+	wire UWR_F1 = UWR_N_SYNC[0] & ~UWR_N;
 	
 	bit [15:0] SHROM_Q;
 	SHROM shrom(.clock(CLK), .address({SHCS0M_N,SHA[10:1]}), .q(SHROM_Q));
@@ -340,7 +344,7 @@ module S32X_IF
 			MD_CP_READ <= 0;
 			MD_CP_WRITE <= 0;
 			if (MD_SYSREG_SEL && !AS_N && MD_REG_DTACK_N) begin
-				if (LWR_F || UWR_F) begin
+				if (LWR_F1 || UWR_F1) begin
 					case ({VA[5:1],1'b0})
 						6'h00: begin
 							if (!LWR_N) ADCR[ 7:0] <= VDI[ 7:0] & ADCR_MASK[ 7:0];
