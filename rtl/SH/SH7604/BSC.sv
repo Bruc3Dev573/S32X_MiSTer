@@ -8,6 +8,9 @@ module SH7604_BSC
 	input             CE_F,
 	input             EN,
 	
+	input             MST_WANT_I,	//slave: the master has granted the bus and has a request (from the master's MST_WANT_O)
+	output            MST_WANT_O,	//master: the same, towards the slave
+	
 	input             RES_N,
 	
 	input             CLK4_CE,
@@ -75,7 +78,9 @@ module SH7604_BSC
 	input             SS_SHIFT,
 	input      [31:0] SS_SI,
 	output     [31:0] SS_SO,
-	output            SS_IDLE
+	output            SS_IDLE,
+	input             SS_GOT_I,	//SLV_GOT is saved in a spare bit of the SH7604 chain (old images load it as 0)
+	output            SS_GOT_O
 );
 
 	import SH7604_PKG::*;
@@ -225,6 +230,22 @@ module SH7604_BSC
 	bit          DELAYED_RFS_REQ;
 	bit          MST_BUS_RLS;
 	bit          SLV_BUS_RLS;
+	// The slave gives the bus back to a waiting master after its current access, outside a burst on the bus,
+	// once it has run at least one CPU bus cycle (not a refresh) since it got the bus. Measured on a real
+	// 32X: master/slave contention test programs and game speed (Kolibri).
+	bit          SLV_GOT;
+	wire [ 1: 0] YLD_SZ = GetAreaSZ(A[26:25],BCR1,BCR2,A0_SZ,DRAM_SZ);
+	wire         IN_BURST = BURST_EN && !(YLD_SZ == 2'b10 ? BURST_CNT == 4'hE : YLD_SZ == 2'b11 ? BURST_CNT == 4'hC : BURST_CNT == 4'hF);
+	wire         SLV_YIELD = !MASTER && MST_WANT_I && SLV_GOT && !IN_BURST;
+	always @(posedge CLK or negedge RST_N) begin
+		if (!RST_N) SLV_GOT <= 0;
+		else if (SS_SHIFT) SLV_GOT <= SS_GOT_I;
+		else if (CE_R) begin
+			if (SLV_BUS_RLS || MASTER) SLV_GOT <= 0;
+			else if (BUS_STATE != T0 && !REFRESH_ACTIVE) SLV_GOT <= 1;
+		end
+	end
+	assign SS_GOT_O = SLV_GOT;
 	
 	// Savestate chain: bus state machine, arbitration, registers, then SS_SI. The park
 	// happens only at T0 (SS_IDLE), so BUS_STATE is T0 in every image and stays out of the
@@ -548,11 +569,11 @@ module SH7604_BSC
 			
 			if (CE_R) begin
 				if (BUS_STATE == T0 || BUS_STATE == T2 || BUS_STATE == TWCAS || BUS_STATE == TWNOP || BUS_STATE == TRD || BUS_STATE == TRFS2 || BUS_STATE == TV2) begin
-					if (CBUS_EXT_REQ && !BUS_RLS && !BUSY && (BURST_CNT[1] || !BURST_EN)) begin
+					if (CBUS_EXT_REQ && !BUS_RLS && !BUSY && (BURST_CNT[1] || !BURST_EN) && !SLV_YIELD) begin
 						CBUSY <= 1;
 						CBUSY2 <= 0;
 					end
-					if (DBUS_REQ && !BUS_RLS && !BUSY && (BURST_CNT[1] || !BURST_EN)) begin
+					if (DBUS_REQ && !BUS_RLS && !BUSY && (BURST_CNT[1] || !BURST_EN) && !SLV_YIELD) begin
 						DBUSY <= 1;
 					end
 					if (VBUS_REQ && !BUS_RLS && !BUSY) begin
@@ -626,7 +647,7 @@ module SH7604_BSC
 						CACK <= 1;
 						STATE_NEXT = BUS_IS_SDRAM ? (!BUS_WE_LATCH ? TRD : TRAS) : T1;
 					end
-					else if (BUS_SEL && !BUS_RLS && ((!BGR && MASTER) || (BREQ && !MASTER))) begin
+					else if (BUS_SEL && !BUS_RLS && !(SLV_YIELD && !CBUSY && !DBUSY && !VBUSY) && ((!BGR && MASTER) || (BREQ && !MASTER))) begin
 						BUSY <= 1;
 						CBUSY <= CBUS_EXT_REQ;
 						CBUSY2 <= 0;
@@ -981,7 +1002,7 @@ module SH7604_BSC
 				else if (BREQ && BACK && SLV_BUS_RLS) begin
 					SLV_BUS_RLS <= 0;
 				end
-				else if ((BREQ && !CBUS_PREREQ && BUS_STATE == T0 && BUS_END && !SLV_BUS_RLS) ||
+				else if ((BREQ && (!CBUS_PREREQ || SLV_YIELD) && BUS_STATE == T0 && BUS_END && !SLV_BUS_RLS) ||
 			            (BREQ && BUS_STATE == T0 && !RES_N && !SLV_BUS_RLS)) begin
 					BREQ <= 0;
 				end
@@ -993,6 +1014,7 @@ module SH7604_BSC
 	end
 	
 	assign BGR_N = MASTER ? ~BGR : ~BREQ;
+	assign MST_WANT_O = MASTER && BGR && (CBUS_EXT_REQ || DBUS_REQ);
 	assign BUS_RLS = MASTER ? MST_BUS_RLS : SLV_BUS_RLS;
 	
 		
@@ -1078,11 +1100,13 @@ module SH7604_BSC
 	end
 		
 	assign CBUS_DO = REG_SEL ? REG_DO : CBUS_ACTIVE ? DAT_BUF : '0;
-	assign CBUS_BUSY = CBUSY | CBUSY2 | ((BUS_RLS | (BGR & MASTER) | (~BREQ & ~MASTER)) & CBUS_EXT_REQ) | ((DBUS_ACTIVE | VBUS_ACTIVE | REFRESH_ACTIVE) & ~CBUS_PER_REQ);
+	// SLV_YIELD terms: a request held back because the slave is giving the bus away must look busy to the cache/CPU,
+	// but not in the clock its data is delivered (CBUS_ACTIVE/DBUS_ACTIVE set), or the completion is hidden and the access repeats
+	assign CBUS_BUSY = CBUSY | CBUSY2 | ((BUS_RLS | (BGR & MASTER) | (~BREQ & ~MASTER) | (SLV_YIELD & ~CBUS_ACTIVE)) & CBUS_EXT_REQ) | ((DBUS_ACTIVE | VBUS_ACTIVE | REFRESH_ACTIVE) & ~CBUS_PER_REQ);
 	assign CBUS_ACT = REG_SEL;
 	
 	assign DBUS_DO = DBUS_ACTIVE ? DAT_BUF : '0;
-	assign DBUS_BUSY = DBUSY | ((BUS_RLS | (BGR & MASTER) | (~BREQ & ~MASTER)) & DBUS_REQ) | CBUS_ACTIVE | VBUS_ACTIVE | REFRESH_ACTIVE;
+	assign DBUS_BUSY = DBUSY | ((BUS_RLS | (BGR & MASTER) | (~BREQ & ~MASTER) | (SLV_YIELD & ~DBUS_ACTIVE)) & DBUS_REQ) | CBUS_ACTIVE | VBUS_ACTIVE | REFRESH_ACTIVE;
 	
 	assign VBUS_DO = VEC_BUF;
 	assign VBUS_BUSY = VBUSY | ((BUS_RLS | BGR) & VBUS_REQ);

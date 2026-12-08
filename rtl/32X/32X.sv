@@ -219,6 +219,7 @@ module S32X
 	bit         SHWAIT_N;
 	bit         SHBREQ_N;
 	bit         SHBACK_N;
+	bit         MSH_WANT;	//the master has granted the bus to the slave and has a request pending: the slave yields after its current access
 	bit         SHDREQ0_N;
 	bit         SHDREQ1_N;
 	bit         TXDM;
@@ -232,6 +233,8 @@ module S32X
 		.CE_R(CE_R),
 		.CE_F(CE_F),
 		.EN(1),
+		.MST_WANT_I(1'b0),
+		.MST_WANT_O(MSH_WANT),
 		
 		.RES_N(SHRES_N),
 		.NMI_N(1'b1),
@@ -296,6 +299,8 @@ module S32X
 		.CE_R(CE_R),
 		.CE_F(CE_F),
 		.EN(1),
+		.MST_WANT_I(MSH_WANT),
+		.MST_WANT_O(),
 		
 		.RES_N(SHRES_N),
 		.NMI_N(1'b1),

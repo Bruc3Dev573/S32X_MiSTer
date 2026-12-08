@@ -913,8 +913,12 @@ module S32X_IF
 					end
 				end
 				
+				// An SH-2 cartridge word takes two more SH clocks than the ROM itself needs. Measured on a real
+				// 32X: game speed (Motocross, Kolibri) and SH-2 cartridge timing test programs.
 				RS_SH_READ: if (CE_F) begin
-					if (!ROM_WAIT_SYNC) begin
+					if (!ROM_WAIT_SYNC && ROM_WAIT_CNT < 8'd2) begin
+						ROM_WAIT_CNT <= ROM_WAIT_CNT + 8'd1;
+					end else if (!ROM_WAIT_SYNC) begin
 						SH_ROM_DO <= CDI;
 						SH_ROM_WAIT <= 0;
 						S32X_LWR <= 0;
@@ -931,8 +935,10 @@ module S32X_IF
 					end
 				end
 				
+				// A waiting 68000 cycle goes between two words of an SH-2 cartridge access (a line fill is a
+				// series of single reads, not one locked burst).
 				RS_SH_CONT: if (CE_F) begin
-					if (SH_ROM_SEL && !SHBS_N) begin
+					if (SH_ROM_SEL && !SHBS_N && !MD_ROM_WAIT) begin
 						S32X_CE0 <= 1;
 						S32X_LWR <= ~SHDQMLL_N;
 						S32X_UWR <= ~SHDQMLU_N;

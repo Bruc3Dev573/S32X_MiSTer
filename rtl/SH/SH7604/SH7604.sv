@@ -7,6 +7,9 @@ module SH7604
 	input             CE_F,
 	input             EN,
 	
+	input             MST_WANT_I,	//slave: the master BSC has granted the bus and has a request pending
+	output            MST_WANT_O,	//master: the same, towards the slave
+	
 	input             RES_N,
 	input             NMI_N,
 	
@@ -95,7 +98,7 @@ module SH7604
 	//**********************************************************
 	// Image (32-bit words at SS_ADDR, SS_IMAGE_SIZE = 'h600), written only while parked:
 	//   000-048  flop chain, 2331 bits, MSB of word 000 first: reset sync and clock divider
-	//            (27 bits), 5 pad bits, then core, MULT, DIVU, DMAC, INTC, FRT, WDT, SCI,
+	//            (27 bits), the slave BSC's SLV_GOT, 4 pad bits, then core, MULT, DIVU, DMAC, INTC, FRT, WDT, SCI,
 	//            UBC, MSBY, BSC, cache (the order of the SS_SI/SS_SO links below)
 	//   049-0DF  reserved (read 0)
 	//   0E0-0EF  R0-R15, 0F0 PR, 0F1-0FF reserved
@@ -156,8 +159,9 @@ module SH7604
 	wire [       1+31:0] ss_res;
 	wire [      26+31:0] ss_div;
 	wire [SS_PAD+31:0] ss_padc;
-	bit  [SS_PAD-1:0] ss_pad;
-	always @(posedge CLK) if (SS_SHIFT) ss_pad <= ss_padc[SS_PAD-1:0];
+	bit  [SS_PAD-2:0] ss_pad;
+	wire        ss_bsc_got;
+	always @(posedge CLK) if (SS_SHIFT) ss_pad <= ss_padc[SS_PAD-2:0];
 	
 	assign SS_BUS_IDLE = ss_bsc_idle & ss_divu_idle;
 	assign SS_RD_DATA  = ss_chain ? ss_res[1+31:1] :
@@ -624,6 +628,9 @@ module SH7604
 		.CE_F(CE_F),
 		.EN(EN),
 		
+		.MST_WANT_I(MST_WANT_I),
+		.MST_WANT_O(MST_WANT_O),
+		
 		.RES_N(RES_INT_N),
 		
 		.CLK4_CE(CLK4_CE),
@@ -691,7 +698,9 @@ module SH7604
 		.SS_SHIFT(SS_SHIFT),
 		.SS_SI(ss_cache_so),
 		.SS_SO(ss_bsc_so),
-		.SS_IDLE(ss_bsc_idle)
+		.SS_IDLE(ss_bsc_idle),
+		.SS_GOT_I(ss_padc[SS_PAD-1]),
+		.SS_GOT_O(ss_bsc_got)
 	);
 	
 	assign {A,DO}                                 = !BUS_RLS ? {IA,IDO}                                     : {EA,EDO};
@@ -944,6 +953,6 @@ module SH7604
 	assign ss_res  = {RES_SYNC_N, ss_div[26+31:26]};
 	assign ss_div  = {DIV_CNT, CLK2_CE, CLK4_CE, CLK8_CE, CLK16_CE, CLK32_CE, CLK64_CE, CLK128_CE, CLK256_CE,
 	                  CLK512_CE, CLK1024_CE, CLK2048_CE, CLK4096_CE, CLK8192_CE, ss_padc[SS_PAD+31:SS_PAD]};
-	assign ss_padc = {ss_pad, ss_core_so};
+	assign ss_padc = {ss_bsc_got, ss_pad, ss_core_so};
 	
 endmodule
